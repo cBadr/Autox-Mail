@@ -1,0 +1,260 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+enum AccountStatus {
+  ACTIVE
+  PAUSED
+  ERROR
+  WARMING_UP
+}
+
+enum CampaignStatus {
+  DRAFT
+  QUEUED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELED
+  FAILED
+}
+
+enum RecipientStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  BOUNCED
+  SKIPPED
+}
+
+enum SendStrategy {
+  ROUND_ROBIN
+  RANDOM
+  LEAST_USED
+  SINGLE
+}
+
+model User {
+  id           Int       @id @default(autoincrement())
+  username     String    @unique
+  passwordHash String
+  role         UserRole  @default(OPERATOR)
+  active       Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  sessions     Session[]
+  auditLogs    AuditLog[]
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    Int
+  token     String   @unique @db.VarChar(512)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId])
+}
+
+model EmailAccount {
+  id             Int            @id @default(autoincrement())
+  label          String?
+  email          String         @unique
+  password       String         @db.Text
+  imapHost       String
+  imapPort       Int            @default(993)
+  imapSecure     Boolean        @default(true)
+  smtpHost       String
+  smtpPort       Int            @default(465)
+  smtpSecure     Boolean        @default(true)
+  hourlyCap      Int            @default(30)
+  dailyCap       Int            @default(300)
+  warmupEnabled  Boolean        @default(false)
+  warmupStart    Int            @default(5)
+  warmupIncrement Int           @default(5)
+  status         AccountStatus  @default(ACTIVE)
+  lastError      String?        @db.Text
+  lastCheckedAt  DateTime?
+  healthScore    Int            @default(100)
+  healthDetails  Json?
+  skipFolders    String         @default("[\"Spam\",\"Junk\",\"Trash\"]") @db.Text
+  lastSyncedAt   DateTime?
+  totalContacts  Int            @default(0)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  contactSources ContactSource[]
+  sendLogs       SendLog[]
+  recipients     CampaignRecipient[]
+  hourCounters   HourCounter[]
+  @@index([status])
+}
+
+model HourCounter {
+  id        Int          @id @default(autoincrement())
+  accountId Int
+  bucket    String       @db.VarChar(16)
+  count     Int          @default(0)
+  account   EmailAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  @@unique([accountId, bucket])
+}
+
+model Contact {
+  id          Int             @id @default(autoincrement())
+  email       String          @unique
+  name        String?
+  domain      String?
+  firstSeen   DateTime        @default(now())
+  lastContact DateTime?
+  totalCount  Int             @default(0)
+  hasReplied  Boolean         @default(false)
+  hasBounced  Boolean         @default(false)
+  tags        String?         @db.Text
+  metadata    Json?
+  sources     ContactSource[]
+  recipients  CampaignRecipient[]
+  @@index([domain])
+  @@index([lastContact])
+}
+
+model ContactSource {
+  id          Int          @id @default(autoincrement())
+  contactId   Int
+  accountId   Int
+  folder      String?
+  direction   String?
+  count       Int          @default(1)
+  lastSeen    DateTime     @default(now())
+  contact     Contact      @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  account     EmailAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  @@unique([contactId, accountId, folder, direction])
+  @@index([accountId])
+}
+
+model Message {
+  id          Int          @id @default(autoincrement())
+  name        String
+  subject     String
+  html        String       @db.LongText
+  text        String?      @db.LongText
+  variables   Json?
+  spintax     Boolean      @default(true)
+  htmlNoise   Boolean      @default(true)
+  subjectVariants Json?
+  spamScore   Float?
+  spamReport  Json?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  attachments MessageAttachment[]
+  campaigns   Campaign[]
+}
+
+model Attachment {
+  id          Int       @id @default(autoincrement())
+  filename    String
+  mimeType    String
+  size        Int
+  path        String    @db.Text
+  createdAt   DateTime  @default(now())
+  messages    MessageAttachment[]
+}
+
+model MessageAttachment {
+  messageId    Int
+  attachmentId Int
+  message      Message    @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  attachment   Attachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  @@id([messageId, attachmentId])
+}
+
+model Campaign {
+  id             Int              @id @default(autoincrement())
+  name           String
+  messageId      Int
+  strategy       SendStrategy     @default(ROUND_ROBIN)
+  singleAccountId Int?
+  accountIds     Json?
+  delayMinMs     Int              @default(3000)
+  delayMaxMs     Int              @default(12000)
+  batchEnabled   Boolean          @default(false)
+  batchSize      Int              @default(50)
+  batchIntervalMs Int             @default(3600000)
+  abEnabled      Boolean          @default(false)
+  status         CampaignStatus   @default(DRAFT)
+  totalRecipients Int             @default(0)
+  sentCount      Int              @default(0)
+  failedCount    Int              @default(0)
+  bouncedCount   Int              @default(0)
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  message        Message          @relation(fields: [messageId], references: [id])
+  recipients     CampaignRecipient[]
+  @@index([status])
+}
+
+model CampaignRecipient {
+  id          Int             @id @default(autoincrement())
+  campaignId  Int
+  contactId   Int?
+  email       String
+  name        String?
+  variant     String?
+  accountId   Int?
+  status      RecipientStatus @default(PENDING)
+  error       String?         @db.Text
+  sentAt      DateTime?
+  messageId   String?
+  campaign    Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact     Contact?        @relation(fields: [contactId], references: [id])
+  account     EmailAccount?   @relation(fields: [accountId], references: [id])
+  @@index([campaignId, status])
+  @@index([email])
+}
+
+model SendLog {
+  id          Int          @id @default(autoincrement())
+  accountId   Int
+  toEmail     String
+  subject     String
+  success     Boolean
+  error       String?      @db.Text
+  messageId   String?
+  campaignId  Int?
+  sentAt      DateTime     @default(now())
+  account     EmailAccount @relation(fields: [accountId], references: [id])
+  @@index([accountId, sentAt])
+  @@index([campaignId])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  action    String
+  entity    String?
+  entityId  String?
+  details   Json?
+  ip        String?
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id])
+  @@index([createdAt])
+  @@index([entity, entityId])
+}
+
+model Setting {
+  key       String   @id
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt
+}
